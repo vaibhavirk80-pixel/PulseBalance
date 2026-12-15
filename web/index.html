@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="pulse-token" content="{{PULSE_TOKEN}}" />
+  <title>PulseBalance — L4 Dynamic Load Balancer</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true"><span class="pulse-dot"></span></div>
+        <div>
+          <h1 class="brand-title">PulseBalance</h1>
+          <p class="brand-subtitle">Exam Results Portal · Layer-4 TCP Reverse Proxy <span class="mono">:8080</span></p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="segmented" role="group" aria-label="Load balancing algorithm">
+          <button id="btnAlgoRR" class="seg-btn active" data-algo="ROUND_ROBIN">Round Robin</button>
+          <button id="btnAlgoLC" class="seg-btn" data-algo="LEAST_CONNECTIONS">Least Connections</button>
+        </div>
+        <button id="btnRush" class="btn btn-primary">Result Day Rush</button>
+        <button id="btnStopLoad" class="btn btn-ghost hidden">Stop Load</button>
+        <button id="btnChaos" class="btn btn-warn">Chaos Mode</button>
+      </div>
+    </header>
+
+    <section id="statusStrip" class="status-strip hidden" aria-live="polite">
+      <div id="rushBanner" class="banner-item hidden">
+        <span class="badge badge-violet">RESULT DAY RUSH</span>
+        <span id="rushStageText" class="banner-text">Ramping...</span>
+        <div class="progress-track"><div id="rushProgressBar" class="progress-fill"></div></div>
+        <span id="rushPctText" class="mono">0%</span>
+      </div>
+      <div id="chaosBanner" class="banner-item hidden">
+        <span class="badge badge-warn">CHAOS MODE</span>
+        <span id="chaosSummaryText" class="banner-text">0 kills · 0 restores · 0 failed requests</span>
+      </div>
+    </section>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <nav class="tab-nav" role="tablist" aria-label="Dashboard sections">
+      <button class="tab-btn active" role="tab" aria-selected="true" data-tab="control-room">Control Room</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="servers">Servers</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="analytics">Analytics</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="arena">Algorithm Arena</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="events">Event Log</button>
+    </nav>
+
+    <main class="main-content">
+      <!-- TAB 1: CONTROL ROOM -->
+      <section id="tab-control-room" class="tab-panel active">
+        <div class="kpi-grid">
+          <article class="kpi-card">
+            <span class="kpi-label">Total Requests</span>
+            <strong id="kpiTotal" class="kpi-value mono">—</strong>
+            <span id="kpiRetries" class="kpi-sub">Waiting for traffic</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Throughput</span>
+            <strong id="kpiRps" class="kpi-value mono">—</strong>
+            <span class="kpi-sub">requests / sec</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Active Connections</span>
+            <strong id="kpiActive" class="kpi-value mono">0</strong>
+            <span class="kpi-sub">open TCP tunnels</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Healthy Servers</span>
+            <strong id="kpiHealthy" class="kpi-value mono">—</strong>
+            <span class="kpi-sub">2s TCP probe pool</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Failed Requests</span>
+            <strong id="kpiFailures" class="kpi-value mono">—</strong>
+            <span class="kpi-sub">503 / proxy errors</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Avg Latency</span>
+            <strong id="kpiAvgLat" class="kpi-value mono">—</strong>
+            <span class="kpi-sub">end-to-end TCP ms</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">p95 Latency</span>
+            <strong id="kpiP95Lat" class="kpi-value mono">—</strong>
+            <span class="kpi-sub">95th percentile ms</span>
+          </article>
+        </div>
+
+        <article class="card topology-card">
+          <div class="card-header">
+            <div>
+              <h2>Live Traffic Topology</h2>
+              <p class="muted">Real-time particle flow proportional to live TCP traffic. Dead backends turn crimson and reroute automatically.</p>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><i class="dot dot-violet"></i>Client Traffic</span>
+              <span class="legend-item"><i class="dot dot-healthy"></i>Healthy Backend</span>
+              <span class="legend-item"><i class="dot dot-failed"></i>Offline / Rerouted</span>
+            </div>
+          </div>
+          <div class="topology-wrap">
+            <canvas id="topologyCanvas" aria-label="Live Load Balancer Topology"></canvas>
+            <div id="topologyEmpty" class="canvas-empty">
+              <span>No live traffic yet — click <strong>Result Day Rush</strong> or send HTTP requests to <code class="mono">127.0.0.1:8080</code>.</span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- TAB 2: SERVERS -->
+      <section id="tab-servers" class="tab-panel">
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>Backend Server Pool</h2>
+              <p class="muted">Killing a server closes its real <code class="mono">ServerSocket</code>. Health checks evict after 2 failures and restore after 2 successes.</p>
+            </div>
+            <span class="pill mono">Probe: TCP / 2s</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Server</th>
+                  <th>Health</th>
+                  <th>Port</th>
+                  <th>Delay (ms)</th>
+                  <th>Active Conns</th>
+                  <th>Requests Served</th>
+                  <th>Avg / p95 Latency</th>
+                  <th>Last Health Check</th>
+                  <th>Control</th>
+                </tr>
+              </thead>
+              <tbody id="serversTableBody">
+                <tr><td colspan="9" class="empty-cell">Loading backend nodes...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- TAB 3: ANALYTICS -->
+      <section id="tab-analytics" class="tab-panel">
+        <div id="analyticsEmpty" class="card empty-state-card">
+          <h3>No Telemetry Samples Yet</h3>
+          <p class="muted">Charts populate exclusively from live Java measurements. Start <strong>Result Day Rush</strong> or run JMeter against port <code class="mono">8080</code> to view real-time analytics.</p>
+        </div>
+
+        <div id="analyticsGrid" class="charts-grid hidden">
+          <article class="card chart-card">
+            <div class="card-header"><h3>Requests / sec</h3><span class="muted mono">60s window</span></div>
+            <div class="chart-box"><canvas id="chartRps"></canvas></div>
+          </article>
+          <article class="card chart-card">
+            <div class="card-header"><h3>Latency (Avg &amp; p95 ms)</h3><span class="muted mono">per-second buckets</span></div>
+            <div class="chart-box"><canvas id="chartLatency"></canvas></div>
+          </article>
+          <article class="card chart-card">
+            <div class="card-header"><h3>Error Rate (%)</h3><span class="muted mono">503 &amp; failures</span></div>
+            <div class="chart-box"><canvas id="chartErrors"></canvas></div>
+          </article>
+          <article class="card chart-card">
+            <div class="card-header"><h3>Traffic Share by Server</h3><span class="muted mono">cumulative requests</span></div>
+            <div class="chart-box"><canvas id="chartShare"></canvas></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 4: ALGORITHM ARENA -->
+      <section id="tab-arena" class="tab-panel">
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>Algorithm Arena</h2>
+              <p class="muted">Runs the same real TCP workload against <strong>Round Robin</strong> and <strong>Least Connections</strong> back-to-back and writes a plain-English verdict from measured metrics.</p>
+            </div>
+            <div class="arena-inputs">
+              <label class="inline-field">
+                <span>Users</span>
+                <input id="arenaUsers" type="number" min="10" max="250" value="80" />
+              </label>
+              <label class="inline-field">
+                <span>Duration (s)</span>
+                <input id="arenaDuration" type="number" min="3" max="20" value="6" />
+              </label>
+              <button id="btnRunArena" class="btn btn-primary">Run Head-to-Head</button>
+            </div>
+          </div>
+          <div id="arenaProgressWrap" class="arena-progress hidden">
+            <div class="arena-progress-meta">
+              <span id="arenaPhaseText">Preparing...</span>
+              <span id="arenaProgressPct" class="mono">0%</span>
+            </div>
+            <div class="progress-track"><div id="arenaProgressBar" class="progress-fill"></div></div>
+          </div>
+        </article>
+
+        <div id="arenaEmpty" class="card empty-state-card">
+          <h3>No Benchmark Results Yet</h3>
+          <p class="muted">Click <strong>Run Head-to-Head</strong> to compare Round Robin vs. Least Connections across the asymmetric backends (:9001 @ 25ms, :9002 @ 65ms, :9003 @ 120ms).</p>
+        </div>
+
+        <div id="arenaResultsWrap" class="arena-results hidden">
+          <article class="card verdict-card">
+            <div class="verdict-top">
+              <span class="badge badge-cyan">MEASURED VERDICT</span>
+              <span id="arenaWinnerBadge" class="badge badge-healthy">—</span>
+            </div>
+            <p id="arenaVerdictText" class="verdict-text"></p>
+          </article>
+
+          <div class="arena-compare-grid">
+            <article class="card">
+              <h3>Round Robin</h3>
+              <dl id="arenaRRStats" class="stat-list"></dl>
+            </article>
+            <article class="card">
+              <h3>Least Connections</h3>
+              <dl id="arenaLCStats" class="stat-list"></dl>
+            </article>
+          </div>
+
+          <article class="card chart-card">
+            <div class="card-header">
+              <h3>Request Distribution Comparison</h3>
+              <span class="muted">Requests served per backend during each identical run</span>
+            </div>
+            <div class="chart-box"><canvas id="chartArenaDist"></canvas></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 5: EVENT LOG -->
+      <section id="tab-events" class="tab-panel">
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>System Event Log</h2>
+              <p class="muted">Timestamped audit trail of TCP health probes, failovers, chaos events, and strategy changes.</p>
+            </div>
+            <div class="log-filters">
+              <input id="eventSearch" type="search" class="search-input" placeholder="Search events..." />
+              <select id="eventLevel" class="select-input" aria-label="Filter by level">
+                <option value="ALL">All Levels</option>
+                <option value="INFO">INFO</option>
+                <option value="WARN">WARN</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+              <select id="eventCategory" class="select-input" aria-label="Filter by category">
+                <option value="ALL">All Categories</option>
+                <option value="HEALTH">HEALTH</option>
+                <option value="FAILOVER">FAILOVER</option>
+                <option value="BACKEND">BACKEND</option>
+                <option value="TRAFFIC">TRAFFIC</option>
+                <option value="CHAOS">CHAOS</option>
+                <option value="ARENA">ARENA</option>
+                <option value="SYSTEM">SYSTEM</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-wrap log-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width: 120px;">Timestamp</th>
+                  <th style="width: 85px;">Level</th>
+                  <th style="width: 110px;">Category</th>
+                  <th>Message</th>
+                </tr>
+              </thead>
+              <tbody id="eventsTableBody">
+                <tr><td colspan="4" class="empty-cell">No events matching the current filter.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

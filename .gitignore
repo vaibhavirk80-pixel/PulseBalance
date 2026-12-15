@@ -1,0 +1,12 @@
+# Compiled Java & IDE files
+*.class
+out/
+bin/
+target/
+.idea/
+.vscode/
+
+# Large packet captures & raw load logs (keep your .jmx test plan)
+*.pcapng
+*.pcap
+*.jtl
